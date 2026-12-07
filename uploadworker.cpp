@@ -885,6 +885,16 @@ void UploadWorker::gotoStep(Step s)
             const QString act = o.value(QStringLiteral("act")).toString();
             ++m_ticks;
 
+            if (act == QLatin1String("correctLoop")) {
+                const QString reason = o.value(QStringLiteral("reason")).toString()
+                                       == QLatin1String("replace-no-change")
+                                       ? QStringLiteral("「替换全部」点了两次正文都没变化")
+                                       : QStringLiteral("纠错替换两轮后仍弹「错别字未修改」");
+                abortWithDraft(QStringLiteral("第 %1 章《%2》自动纠错陷入循环（%3）。"
+                                              "已停止并存草稿，请在浏览器里手动处理该章的错别字后继续")
+                                   .arg(m_cur.no).arg(m_cur.title, reason), false);
+                return;
+            }
             if (act == QLatin1String("risk")) {
                 const QString detail =
                     QStringLiteral("第 %1 章《%2》风险提示 %3 条，已中止上传")
@@ -905,7 +915,10 @@ void UploadWorker::gotoStep(Step s)
                 return;
             }
             if (act == QLatin1String("replaceNext")) {
-                emit log(QStringLiteral("  智能纠错 → 替换全部 + 下一步"));
+                emit log(QStringLiteral("  智能纠错 → 替换全部 + 下一步（正文%1）")
+                             .arg(o.value(QStringLiteral("changed")).toBool()
+                                      ? QStringLiteral("已变化")
+                                      : QStringLiteral("未变化，再查一次")));
                 scheduleNext(S_Pump, 1300);
                 return;
             }

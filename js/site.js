@@ -851,7 +851,8 @@
     const btn = findByText(['替换全部'], { maxW: 260, maxH: 80 });
     if (!btn) return { ok: false, why: 'no-replace-button' };
     if (isDisabled(btn.el)) return { ok: true, skipped: 'disabled' };
-    btn.el.click();
+    // 和分卷下拉一样走完整事件序列，避免 React 按钮只认 pointer/mouse 事件
+    realClick(btn.el);
     return { ok: true };
   };
 
@@ -1268,7 +1269,34 @@
    *   错别字弹窗 → 取消 → 智能纠错页 → 替换全部 → 下一步 → (可能再弹) → 全面检测 → 发布设置
    * 每次调用只做一个动作，由 C++ 侧按返回的 act 决定下一步并控制节奏。
    */
+
+  // 正文指纹：用来判断「替换全部」是否真的改到了正文。
+  // 纠错面板遮住编辑器时 editorEl() 可能读不到，所以直接从 DOM 找 contenteditable。
+  function bodyFingerprint() {
+    const el = editorEl()
+      || [...document.querySelectorAll('[contenteditable="true"],.ProseMirror,textarea')]
+           .find((e) => !e.closest('[contenteditable="false"]'));
+    if (!el) return '';
+    const s = el.innerText || el.textContent || el.value || '';
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return s.length + ':' + h;
+  }
+
+  // 每章的纠错状态：用编辑页元素 sig 区分章节，换章自动清零。
+  // 实测踩坑：某些错别字是专名，智能纠错替换后后台仍判未修改；
+  // 不设上限就会「取消→替换→下一步→再弹」无限循环几十次。
+  let correctionSig = '';
+  let correctionPasses = 0;
+  let noChangePasses = 0;
+
   FQ.autoStep = async function () {
+    const ed = FQ.editReady();
+    if (ed.ready && ed.sig !== correctionSig) {
+      correctionSig = ed.sig;
+      correctionPasses = 0;
+      noChangePasses = 0;
+    }
     const typo = FQ.typoDialog();
     if (typo.shown) {
       const r = FQ.cancelTypo();
@@ -1286,11 +1314,28 @@
       if (cor.risks > 0)
         return { act: 'risk', risks: cor.risks, corrections: cor.corrections };
       if (cor.replaceable) {
+        if (++correctionPasses > 2)
+          return { act: 'correctLoop', reason: 'too-many-passes',
+                   corrections: cor.corrections };
+        const before = bodyFingerprint();
         FQ.replaceAll();
-        await sleep(650);
+        // 替换可能走后台请求：最多等 3 秒确认正文真的变了，不马上点下一步
+        let changed = false;
+        for (let i = 0; i < 12; i++) {
+          await sleep(250);
+          if (bodyFingerprint() !== before) { changed = true; break; }
+        }
+        if (changed) noChangePasses = 0;
+        else if (++noChangePasses >= 2)
+          return { act: 'correctLoop', reason: 'replace-no-change',
+                   corrections: cor.corrections };
         const r = FQ.next();
-        return { act: 'replaceNext', next: !!r.ok };
+        return { act: 'replaceNext', next: !!r.ok, changed,
+                 corrections: cor.corrections };
       }
+      if (++correctionPasses > 3)
+        return { act: 'correctLoop', reason: 'too-many-passes',
+                 corrections: cor.corrections };
       const r = FQ.next();
       return { act: 'next', next: !!r.ok, corrections: cor.corrections };
     }
