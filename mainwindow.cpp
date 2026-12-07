@@ -51,7 +51,7 @@
 #include <windows.h>
 #endif
 
-static const char *kVersion = "1.1.3";
+static const char *kVersion = "1.1.4";
 
 static const char *kStyle = R"QSS(
 /* ===== 基础 ================================================== */

@@ -888,9 +888,9 @@ void UploadWorker::gotoStep(Step s)
             if (act == QLatin1String("correctLoop")) {
                 const QString reason = o.value(QStringLiteral("reason")).toString()
                                        == QLatin1String("replace-no-change")
-                                       ? QStringLiteral("「替换全部」点了两次正文都没变化")
-                                       : QStringLiteral("纠错替换两轮后仍弹「错别字未修改」");
-                abortWithDraft(QStringLiteral("第 %1 章《%2》自动纠错陷入循环（%3）。"
+                                       ? QStringLiteral("「替换全部」点了十次正文都没变化")
+                                       : QStringLiteral("纠错替换十轮后仍弹「错别字未修改」");
+                abortWithDraft(QStringLiteral("第 %1 章《%2》自动纠错替换 10 次仍未消除（%3）。"
                                               "已停止并存草稿，请在浏览器里手动处理该章的错别字后继续")
                                    .arg(m_cur.no).arg(m_cur.title, reason), false);
                 return;

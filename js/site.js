@@ -1314,7 +1314,7 @@
       if (cor.risks > 0)
         return { act: 'risk', risks: cor.risks, corrections: cor.corrections };
       if (cor.replaceable) {
-        if (++correctionPasses > 2)
+        if (++correctionPasses > 10)
           return { act: 'correctLoop', reason: 'too-many-passes',
                    corrections: cor.corrections };
         const before = bodyFingerprint();
@@ -1326,7 +1326,7 @@
           if (bodyFingerprint() !== before) { changed = true; break; }
         }
         if (changed) noChangePasses = 0;
-        else if (++noChangePasses >= 2)
+        else if (++noChangePasses >= 10)
           return { act: 'correctLoop', reason: 'replace-no-change',
                    corrections: cor.corrections };
         const r = FQ.next();
