@@ -510,13 +510,26 @@
   // 实测：新建章节继承的是页面的「当前卷」，章节管理页选的卷不一定带过来，
   // 所以进编辑页后要再核对一次，不对就在这页的「分卷」弹窗里换。
 
-  // 分卷弹窗容器：从「确定」按钮往上找包含「分卷」标题的祖先
+  // 分卷弹窗容器：从「确定」按钮往上找同时包含「分卷」标题的祖先。
+  // 坑：不能只找含「分卷」文本的祖先——底部一行「新建分卷/取消/确定」也含「分卷」，
+  // 会把 footer 误当弹窗，选项不在里面，筛选出来是空的（表现为 no-options）。
   function volDialog() {
     const ok = findByText(['确定'], { exact: true, maxW: 260, maxH: 90 });
     if (!ok) return null;
+    // 首选：包含独立「分卷」标题元素的最小祖先
+    const ttl = findByText(['分卷'], { exact: true, maxW: 300, maxH: 90 });
     let n = ok.el;
-    for (let i = 0; i < 8 && n && n !== document.body; i++) {
-      if ((n.textContent || '').indexOf('分卷') >= 0) return n;
+    for (let i = 0; i < 10 && n && n !== document.body; i++) {
+      if (ttl && n.contains(ttl.el)) return n;
+      n = n.parentElement;
+    }
+    // 兜底：包含 ≥2 个卷名元素的最小祖先（footer 只有「新建分卷」，会被「新建」排除）
+    n = ok.el;
+    for (let i = 0; i < 10 && n && n !== document.body; i++) {
+      const hits = pool(false).filter(
+        (e) => n.contains(e) && isVol(T(e)) && T(e).indexOf('新建') < 0
+      ).length;
+      if (hits >= 2) return n;
       n = n.parentElement;
     }
     return null;
@@ -539,11 +552,13 @@
     const trg = volTrigger();
     if (!trg) return { ok: false, why: 'no-trigger', buttons: buttons() };
 
-    // 点开分卷弹窗
-    realClick(trg);
-    await sleep(700);
-
-    const dlg = volDialog();
+    // 弹窗可能上次尝试后还开着：先探测，开着就别再点触发器（会把它关掉）
+    let dlg = volDialog();
+    if (!dlg) {
+      realClick(trg);
+      await sleep(700);
+      dlg = volDialog();
+    }
     if (!dlg) return { ok: false, why: 'no-dialog', buttons: buttons() };
 
     // 弹窗内的卷选项：卷名元素，排除「新建分卷」这类控件
