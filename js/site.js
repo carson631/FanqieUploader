@@ -432,6 +432,21 @@
     return list;
   };
 
+  // 合成 click 很多 React 下拉不认（option 常监听 pointerdown/mousedown），
+  // 这里走完整事件序列再兜一个原生 click。
+  function realClick(el) {
+    const r = el.getBoundingClientRect();
+    const base = {
+      bubbles: true, cancelable: true, view: window,
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+    };
+    try { el.dispatchEvent(new PointerEvent('pointerdown', base)); } catch (e) {}
+    el.dispatchEvent(new MouseEvent('mousedown', base));
+    try { el.dispatchEvent(new PointerEvent('pointerup', base)); } catch (e) {}
+    el.dispatchEvent(new MouseEvent('mouseup', base));
+    el.click();
+  }
+
   FQ.pickVolume = async function (name) {
     const want = String(name || '').replace(/\s+/g, '');
     let opts = [];
@@ -451,14 +466,14 @@
 
       const trg = volTrigger();
       if (!trg) break;
-      trg.click();
+      realClick(trg);
       await sleep(520);
     }
 
     if (!opts.length) {
       // 单卷书 / 菜单没展开：只要当前卷就是要的卷，也算成功
       const cur = FQ.currentVolume();
-      if (want && cur && cur.replace(/\s+/g, '') === want) return { ok: true, picked: cur, single: true };
+      if (want && cur && cur.replace(/\s+/g, '') === want) return { ok: true, picked: cur, single: true, verified: true };
       return { ok: false, why: 'volume-not-found', options: cur ? [cur] : [] };
     }
 
@@ -470,15 +485,94 @@
       target = opts[opts.length - 1];
     }
     target.scrollIntoView({ block: 'center' });
-    target.click();
-    await sleep(500);
-    return { ok: true, picked: T(target), options: opts.map(T) };
+    realClick(target);
+    await sleep(600);
+    // 关键：回读触发器文本。合成点击可能没被下拉组件接受（state 没变），
+    // 或选中后又被页面回落——不回读就会"假成功"，章节传错卷。
+    const cur = FQ.currentVolume();
+    const curKey = (cur || '').replace(/\s+/g, '');
+    if (want && (!curKey || curKey.indexOf(want) < 0)) {
+      return {
+        ok: false, why: 'volume-mismatch',
+        picked: cur || '', wanted: T(target), options: opts.map(T),
+      };
+    }
+    return { ok: true, picked: cur || T(target), verified: true, options: opts.map(T) };
   };
 
   FQ.currentVolume = function () {
     const trg = volTrigger();
     if (!trg) return '';
     return volName(T(trg)) || '';
+  };
+
+  // ---------- 编辑页头部分卷：头部「第X卷」触发器 → 分卷弹窗 → 选卷 → 确定 ----------
+  // 实测：新建章节继承的是页面的「当前卷」，章节管理页选的卷不一定带过来，
+  // 所以进编辑页后要再核对一次，不对就在这页的「分卷」弹窗里换。
+
+  // 分卷弹窗容器：从「确定」按钮往上找包含「分卷」标题的祖先
+  function volDialog() {
+    const ok = findByText(['确定'], { exact: true, maxW: 260, maxH: 90 });
+    if (!ok) return null;
+    let n = ok.el;
+    for (let i = 0; i < 8 && n && n !== document.body; i++) {
+      if ((n.textContent || '').indexOf('分卷') >= 0) return n;
+      n = n.parentElement;
+    }
+    return null;
+  }
+
+  FQ.editorVolume = function () {
+    const trg = volTrigger();
+    return trg ? (volName(T(trg)) || '') : '';
+  };
+
+  FQ.pickEditorVolume = async function (name) {
+    const want = String(name || '').replace(/\s+/g, '');
+    if (!want) return { ok: false, why: 'no-target' };
+
+    // 已经是目标卷 → 直接成功
+    const cur0 = FQ.editorVolume();
+    if (cur0 && cur0.replace(/\s+/g, '').indexOf(want) >= 0)
+      return { ok: true, picked: cur0, verified: true, already: true };
+
+    const trg = volTrigger();
+    if (!trg) return { ok: false, why: 'no-trigger', buttons: buttons() };
+
+    // 点开分卷弹窗
+    realClick(trg);
+    await sleep(700);
+
+    const dlg = volDialog();
+    if (!dlg) return { ok: false, why: 'no-dialog', buttons: buttons() };
+
+    // 弹窗内的卷选项：卷名元素，排除「新建分卷」这类控件
+    const opts = pool(false).filter(
+      (e) => dlg.contains(e) && isVol(T(e)) && T(e).indexOf('新建') < 0
+    );
+    if (!opts.length) return { ok: false, why: 'no-options', buttons: buttons() };
+
+    const target =
+      opts.find((e) => T(e).replace(/\s+/g, '') === want) ||
+      opts.find((e) => T(e).replace(/\s+/g, '').indexOf(want) >= 0);
+    if (!target) return { ok: false, why: 'volume-not-found', options: opts.map(T) };
+
+    target.scrollIntoView({ block: 'center' });
+    realClick(target);
+    await sleep(300);
+
+    // 点「确定」提交
+    const okBtn = findByText(['确定'], { exact: true, maxW: 260, maxH: 90 });
+    if (!okBtn) return { ok: false, why: 'no-confirm', buttons: buttons() };
+    realClick(okBtn.el);
+    await sleep(700);
+
+    // 回读头部触发器文本核验（弹窗可能没接受合成点击）
+    const cur = FQ.editorVolume();
+    const curKey = (cur || '').replace(/\s+/g, '');
+    if (!curKey || curKey.indexOf(want) < 0)
+      return { ok: false, why: 'volume-mismatch', picked: cur || '', wanted: T(target) };
+    return { ok: true, picked: cur, verified: true };
   };
 
   FQ.newChapter = function () {

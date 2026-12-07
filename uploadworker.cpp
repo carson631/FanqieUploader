@@ -510,7 +510,9 @@ void UploadWorker::gotoStep(Step s)
                       return;
                   const QJsonObject o = v.toObject();
                   if (ok && o.value(QStringLiteral("ok")).toBool()) {
-                      emit log(QStringLiteral("已选卷：%1").arg(o.value(QStringLiteral("picked")).toString()));
+                      m_retry = 0;
+                      emit log(QStringLiteral("已选卷：%1（已回读核验）").arg(
+                          o.value(QStringLiteral("picked")).toString()));
                       enterChapter();
                       return;
                   }
@@ -518,6 +520,21 @@ void UploadWorker::gotoStep(Step s)
                   if (why == QLatin1String("no-volume")) {
                       emit log(QStringLiteral("页面上没有分卷下拉（可能是单卷书），跳过选卷"));
                       enterChapter();
+                      return;
+                  }
+                  if (why == QLatin1String("volume-mismatch")) {
+                      // 点了目标选项但页面回读仍是别的卷：合成点击没被下拉接受或被回落
+                      const QString picked = o.value(QStringLiteral("picked")).toString();
+                      const QString wanted = o.value(QStringLiteral("wanted")).toString();
+                      if (++m_retry < 3) {
+                          emit log(QStringLiteral("选卷后页面仍显示「%1」（目标「%2」），重试 %3/3")
+                                       .arg(picked.isEmpty() ? QStringLiteral("(空)") : picked,
+                                            wanted).arg(m_retry));
+                          scheduleNext(S_Volume, 1200);
+                          return;
+                      }
+                      failChapter(QStringLiteral("卷切换不生效：页面始终显示「%1」。"
+                                                "请手动在浏览器里选中目标卷后重试").arg(picked));
                       return;
                   }
                   QStringList opts;
@@ -535,21 +552,30 @@ void UploadWorker::gotoStep(Step s)
     }
 
     case S_NewChapter: {
-        // 每章开始前核对卷，防止页面刷新后回落默认卷而传错地方
+        // 每章开始前核对卷，防止页面刷新后回落默认卷而传错地方。
+        // 注意：回读为空也算不一致——读不到当前卷就不可信，宁可重选也不能传错卷。
         runJs(QStringLiteral("__fq.currentVolume?__fq.currentVolume():''"),
               [this, gen](bool ok, const QJsonValue &v) {
                   if (gen != m_gen || !m_running)
                       return;
                   const QString cur = ok ? v.toString() : QString();
-                  if (!m_volume.isEmpty() && !cur.isEmpty() && cur.indexOf(m_volume) < 0) {
+                  const bool mismatch = !m_volume.isEmpty()
+                                        && (cur.isEmpty() || cur.indexOf(m_volume) < 0);
+                  if (mismatch) {
                       if (m_volFix < 3) {
                           ++m_volFix;
-                          emit log(QStringLiteral("当前卷是「%1」，与目标卷不一致，重新选卷（%2/3）")
-                                       .arg(cur).arg(m_volFix));
+                          if (cur.isEmpty())
+                              emit log(QStringLiteral("  读不到当前卷（页面可能还在重渲染），重新选卷（%1/3）")
+                                           .arg(m_volFix));
+                          else
+                              emit log(QStringLiteral("  当前卷是「%1」，与目标卷不一致，重新选卷（%2/3）")
+                                           .arg(cur).arg(m_volFix));
                           gotoStep(S_Volume);
                           return;
                       }
                       emit log(QStringLiteral("⚠ 分卷反复对不上（当前「%1」），继续按当前卷上传").arg(cur));
+                  } else if (!cur.isEmpty()) {
+                      emit log(QStringLiteral("  当前卷：%1").arg(cur));
                   }
                   m_volFix = 0;
                   // 番茄的「新建章节」是 window.open 开新标签：先记下现有标签 id，
@@ -614,14 +640,58 @@ void UploadWorker::gotoStep(Step s)
                320, 40, [this, gen](bool ok, const QJsonValue &last) {
                    if (gen != m_gen || !m_running)
                        return;
-                   if (ok) {
-                       emit log(QStringLiteral("  编辑页已就绪"));
-                       gotoStep(S_Fill);
-                   } else {
+                   if (!ok) {
                        const QJsonObject o = last.toObject();
                        failChapter(QStringLiteral("编辑页没就绪（%1）")
                                        .arg(o.value(QStringLiteral("why")).toString()));
+                       return;
                    }
+                   emit log(QStringLiteral("  编辑页已就绪"));
+                   // 新建章节继承的是页面的「当前卷」，章节管理页选的卷不一定带过来——
+                   // 进编辑页后必须再核对一次，不对就在「分卷」弹窗里换（未指定卷则跳过）
+                   if (m_volume.isEmpty()) {
+                       gotoStep(S_Fill);
+                       return;
+                   }
+                   runJs(QStringLiteral("__fq.pickEditorVolume(%1)").arg(jsStr(m_volume)),
+                         [this, gen](bool okV, const QJsonValue &vV) {
+                             if (gen != m_gen || !m_running)
+                                 return;
+                             const QJsonObject o = vV.toObject();
+                             if (okV && o.value(QStringLiteral("ok")).toBool()) {
+                                 m_volFix = 0;
+                                 emit log(QStringLiteral("  编辑页卷：%1%2").arg(
+                                              o.value(QStringLiteral("picked")).toString(),
+                                              o.value(QStringLiteral("already")).toBool()
+                                                  ? QStringLiteral("（原本就对，无需切换）")
+                                                  : QStringLiteral("（已切换并回读核验）")));
+                                 gotoStep(S_Fill);
+                                 return;
+                             }
+                             const QString why = okV ? o.value(QStringLiteral("why")).toString()
+                                                     : vV.toString();
+                             if (why == QLatin1String("no-trigger")) {
+                                 // 头部没有卷名元素（可能是单卷书）：无法核对，提示后放行
+                                 emit log(QStringLiteral("  ⚠ 编辑页头部没有分卷元素，无法核对卷，按当前页面上传"));
+                                 gotoStep(S_Fill);
+                                 return;
+                             }
+                             const QString picked = o.value(QStringLiteral("picked")).toString();
+                             const QString wanted = o.value(QStringLiteral("wanted")).toString();
+                             if (++m_volFix < 3) {
+                                 emit log(QStringLiteral("  编辑页换卷未生效（%1，当前「%2」目标「%3」），重试 %4/3")
+                                              .arg(why,
+                                                   picked.isEmpty() ? QStringLiteral("(空)") : picked,
+                                                   wanted.isEmpty() ? m_volume : wanted)
+                                              .arg(m_volFix));
+                                 scheduleNext(S_Ready, 1200);
+                                 return;
+                             }
+                             failChapter(QStringLiteral("编辑页换卷不生效：页面始终显示「%1」（目标「%2」）。"
+                                                       "请手动在编辑页头部选中目标卷后重试")
+                                             .arg(picked.isEmpty() ? QStringLiteral("(空)") : picked,
+                                                  m_volume));
+                         });
                });
         break;
     }
